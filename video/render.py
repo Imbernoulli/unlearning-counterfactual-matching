@@ -2,6 +2,7 @@
 
     python3 render.py                          # silent video with default timing -> video_silent.mp4
     python3 render.py --audio-dir recordings   # one clip per slide (slide01.*, ..., slide10.*) -> video_final.mp4
+                                               # (denoised, trimmed and levelled copies go to recordings/cleaned/)
     python3 render.py --voice voice.m4a        # one continuous voice-over recorded against video_silent.mp4
     python3 render.py --stills preview         # one PNG per slide (final state) for checking
 
@@ -125,18 +126,46 @@ def write_srt(path, timeline, slides):
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
-def trim_clip(src, dst, trim):
-    """Convert a recording to 48 kHz mono WAV, cutting silence at both ends (button-press gaps)."""
-    chain = "aresample=48000,aformat=sample_fmts=s16:channel_layouts=mono"
+DEFAULT_MODEL = HERE / "models" / "sh.rnnn"   # RNNoise model (GregorR/rnnoise-models, "somnolent-hogwash")
+
+
+def ff(args, **kw):
+    return subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-y"] + args, check=True, capture_output=True, text=True, **kw)
+
+
+def process_clip(src, dst, trim=True, model=None, normalize=True):
+    """Clean one recording and write it as 48 kHz mono 16-bit WAV.
+
+    1. high-pass at 80 Hz (fan / desk rumble), 2. RNNoise speech denoiser + gentle gate on pauses
+       (if a model is given),
+    3. cut silence at both ends (button-press gaps), keeping 0.12 s,
+    4. two-pass EBU R128 normalisation to -16 LUFS (linear gain, true peak <= -1.5 dBTP),
+       so every clip, and every speaker, sounds equally loud.
+    """
+    chain = "aresample=48000,aformat=sample_fmts=flt:channel_layouts=mono,highpass=f=80"
+    if model:
+        chain += f",arnndn=m='{Path(model).as_posix()}'"
+        # gentle gate: at most -10 dB, only below -48 dBFS (pauses); speech is not touched
+        chain += ",agate=threshold=0.004:ratio=2:range=0.3:attack=10:release=200"
     if trim:
-        cut = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.12:detection=peak"
+        cut = "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.12:detection=rms"
         chain += f",{cut},areverse,{cut},areverse"
-    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-vn",
-                    "-af", chain, str(dst)], check=True)
-    return dst
+    mid = Path(dst).with_suffix(".tmp.wav")
+    ff(["-i", str(src), "-vn", "-af", chain, "-c:a", "pcm_f32le", str(mid)])
+    if normalize:
+        target = "I=-16:TP=-1.5:LRA=11"
+        out = ff(["-i", str(mid), "-af", f"loudnorm={target}:print_format=json", "-f", "null", "-"]).stderr
+        m = json.loads(out[out.rindex("{"): out.rindex("}") + 1])
+        measured = (f"measured_I={m['input_i']}:measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}:"
+                    f"measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
+        ff(["-i", str(mid), "-af", f"loudnorm={target}:{measured},aresample=48000", "-c:a", "pcm_s16le", str(dst)])
+    else:
+        ff(["-i", str(mid), "-c:a", "pcm_s16le", str(dst)])
+    mid.unlink()
+    return Path(dst)
 
 
-def build_audio(clips, timeline, out_wav, normalize):
+def build_audio(clips, timeline, out_wav):
     args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
     for clip in clips:
         args += ["-i", str(clip)]
@@ -146,7 +175,7 @@ def build_audio(clips, timeline, out_wav, normalize):
         graph.append(f"[{k}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=mono,"
                      f"adelay={lead_ms}:all=1,apad,atrim=0:{item['dur']:.4f},asetpts=N/SR/TB[a{k}]")
     graph.append("".join(f"[a{k}]" for k in range(len(clips))) + f"concat=n={len(clips)}:v=0:a=1"
-                 + (",loudnorm=I=-16:TP=-1.5:LRA=11" if normalize else "") + "[out]")
+                 + "[out]")
     args += ["-filter_complex", ";".join(graph), "-map", "[out]", "-ar", "48000", str(out_wav)]
     subprocess.run(args, check=True)
 
@@ -190,6 +219,8 @@ def main():
     ap.add_argument("--stills", help="write one PNG per slide into this folder and stop")
     ap.add_argument("--no-normalize", action="store_true", help="do not level the loudness of the recordings")
     ap.add_argument("--no-trim", action="store_true", help="keep the silence at the start and end of each clip")
+    ap.add_argument("--no-denoise", action="store_true", help="skip the high-pass + RNNoise denoiser")
+    ap.add_argument("--model", default=str(DEFAULT_MODEL), help="RNNoise model file (.rnnn)")
     ap.add_argument("--force", action="store_true", help="write the video even if it is longer than 2:58")
     args = ap.parse_args()
 
@@ -198,7 +229,14 @@ def main():
     work = tempfile.TemporaryDirectory()
     if args.audio_dir:
         found = find_clips(args.audio_dir, len(slides))
-        clips = [trim_clip(c, Path(work.name) / f"clip{i:02d}.wav", not args.no_trim) for i, c in enumerate(found, 1)]
+        model = None if args.no_denoise else args.model
+        if model and not Path(model).exists():
+            sys.exit(f"Denoiser model not found: {model} (or pass --no-denoise)")
+        cleaned = Path(args.audio_dir) / "cleaned"
+        cleaned.mkdir(exist_ok=True)
+        print("Cleaning recordings" + (" (high-pass + RNNoise denoise, trim, loudness)" if model else " (trim, loudness)") + " ...")
+        clips = [process_clip(c, cleaned / f"slide{i:02d}.wav", not args.no_trim, model, not args.no_normalize)
+                 for i, c in enumerate(found, 1)]
         cfg["speech"] = [media_duration(c) for c in clips]
         for i, (c, d) in enumerate(zip(found, cfg["speech"]), 1):
             print(f"  slide {i:2d}: {d:5.1f}s  {c.name}")
@@ -249,7 +287,7 @@ def main():
             if audio:
                 wav = Path(tmp) / "voice.wav"
                 if clips:
-                    build_audio(clips, timeline, wav, not args.no_normalize)
+                    build_audio(clips, timeline, wav)
                 else:
                     length = media_duration(args.voice)
                     if abs(length - total) > 2:

@@ -15,6 +15,7 @@
 | `content.js` | 旁白文本（唯一来源，改台词改这里） |
 | `prep_data.py` → `data.js` | 从论文数据目录（课程仓库的 `data/`，用 `--data` 指定）生成图表用的数字；`data.js` 已生成好，不需要重跑 |
 | `preview/` | 每页的静态截图 |
+| `models/sh.rnnn` | RNNoise 降噪模型（见 `models/README.md`） |
 
 ## 步骤
 
@@ -29,7 +30,10 @@
    cd video
    python3 render.py --audio-dir recordings
    ```
-   脚本会裁掉每段开头和结尾的空白，让每页的时长跟着录音走，统一响度，输出 `video_final.mp4` 和 `video_final.srt`。
+   脚本会先给每段录音去底噪（80 Hz 高通 + RNNoise 语音降噪 + 只作用于停顿处的轻度噪声门），
+   再裁掉开头结尾的空白和按键声，把每段统一到 −16 LUFS，让每页的时长跟着录音走，
+   最后输出 `video_final.mp4` 和 `video_final.srt`。处理后的单段音频在 `recordings/cleaned/`，方便试听。
+   不想降噪就加 `--no-denoise`。
    **总长超过 2:58 时会拒绝导出**（课程规定超过 3:00 不评分）。这时把最长的几页说快一点重录即可。
    - 另一种做法：边播放 `video_silent.mp4` 边录一整条音轨，然后运行 `python3 render.py --voice voice.m4a`。
 4. **提交**：上传视频，把链接填进报告 `main.tex` 里的 `[VIDEO LINK TO BE ADDED]`，
