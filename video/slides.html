@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Machine Unlearning by Matching Held-Out Behavior · video</title>
+<style>
+@font-face{font-family:'Inter';src:url(fonts/InterVariable.ttf);font-weight:100 900;font-style:normal}
+@font-face{font-family:'Inter';src:url(fonts/InterVariable-Italic.ttf);font-weight:100 900;font-style:italic}
+@font-face{font-family:'Instrument Serif';src:url(fonts/InstrumentSerif-Regular.ttf);font-style:normal}
+@font-face{font-family:'Instrument Serif';src:url(fonts/InstrumentSerif-Italic.ttf);font-style:italic}
+@font-face{font-family:'JetBrains Mono';src:url(fonts/JetBrainsMono-VariableFont_wght.ttf);font-weight:100 900}
+@font-face{font-family:'STIX Two';src:url(fonts/STIXTwoText-Regular.ttf);font-style:normal}
+@font-face{font-family:'STIX Two';src:url(fonts/STIXTwoText-Italic.ttf);font-style:italic}
+:root{
+  --bg:#FBFAF7; --ink:#1c2230; --muted:#6b7280; --faint:#e6e2d9; --line:#d9d4c9;
+  --blue:#176a94; --blue2:#4f93b8; --blue3:#9cc3d9; --rose:#d1495b; --orange:#e07a1f;
+  --slate:#8a94a6; --gray:#676c73; --teal:#2a9d8f;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#15171c;overflow:hidden}
+#wrap{position:absolute;left:0;top:0;transform-origin:0 0}
+#stage{position:relative;width:1920px;height:1080px;background:var(--bg);overflow:hidden;
+  font-family:'Inter',sans-serif;color:var(--ink);font-feature-settings:"tnum" 1,"cv11" 1}
+.slide{position:absolute;inset:0;background:var(--bg);display:none}
+.abs{position:absolute}
+svg.abs{overflow:visible}
+svg text{font-family:'Inter',sans-serif}
+.kicker{font:600 22px/1 'Inter';letter-spacing:.16em;text-transform:uppercase;color:var(--blue)}
+.title{font:400 70px/1.05 'Instrument Serif';color:var(--ink);letter-spacing:-.005em}
+.hero{font:400 124px/1.0 'Instrument Serif';letter-spacing:-.01em}
+.hero em,.title em,.big em{font-style:italic;color:var(--blue)}
+.lbl{font:500 24px/1.3 'Inter';color:var(--muted)}
+.body{font:400 28px/1.42 'Inter'}
+.small{font:400 22px/1.4 'Inter';color:var(--muted)}
+.big{font:400 54px/1.1 'Instrument Serif'}
+.card{background:#fff;border:1.5px solid var(--line);border-radius:18px;padding:26px 30px}
+.card h3{margin:0 0 10px;font:650 30px/1.2 'Inter'}
+.card p{margin:0;font:400 25px/1.42 'Inter';color:#3d4452}
+.m{font-family:'STIX Two',serif;font-style:normal}
+.m i{font-style:italic}
+.m sub,.m sup{line-height:0}
+.frac{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;font-size:.78em;line-height:1.12;margin:0 .12em}
+.frac>span:last-child{border-top:2px solid currentColor;padding-top:1px}
+.chip{display:inline-block;padding:12px 24px;border-radius:999px;font:500 27px/1.2 'Inter';white-space:nowrap}
+.box{position:absolute;background:#fff;border:2px solid var(--line);border-radius:18px;padding:18px 24px}
+.box .t{font:650 32px/1.15 'Inter'}
+.box .s{font:400 22px/1.3 'Inter';color:var(--muted);margin-top:6px}
+.arrow-lbl{font:500 22px/1.25 'Inter';color:var(--muted);text-align:center}
+.foot{font:500 18px/1 'Inter';color:#9aa0aa;letter-spacing:.02em}
+.num{font:650 30px 'Inter'}
+.tag{font:600 20px/1 'Inter';letter-spacing:.12em;text-transform:uppercase}
+#prompter{position:absolute;left:0;right:0;bottom:0;padding:14px 28px;color:#e8e8e8;
+  font:400 22px/1.45 'Inter';background:#15171c}
+#prompter b{color:#9cc3d9;font-weight:600}
+#prompter .keys{color:#8a8f99;font-size:15px;margin-top:6px}
+body.render #prompter{display:none}
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage"></div></div>
+<div id="prompter"></div>
+<script src="content.js"></script>
+<script src="data.js"></script>
+<script>
+"use strict";
+// ---------------------------------------------------------------------------
+// Timeline engine. Every animation is a pure function of time, so the video
+// can be rendered frame by frame (render.py) or played live in a browser.
+// Slide duration = LEAD + speech + TAIL. Speech defaults to the narration's
+// word count / WPS; render.py overrides it with the length of your recordings.
+// Cues are tied to phrases of the narration (content.js).
+// ---------------------------------------------------------------------------
+const W = 1920, H = 1080;
+const LEAD = 0.3, TAIL = 0.55, LAST_TAIL = 2.0, XF = 0.45, WPS = 2.5;
+const C = {bg:'#FBFAF7', ink:'#1c2230', muted:'#6b7280', faint:'#e6e2d9', line:'#d9d4c9',
+  blue:'#176a94', blue2:'#4f93b8', blue3:'#9cc3d9', rose:'#d1495b', orange:'#e07a1f',
+  orange3:'#f2c194', slate:'#8a94a6', slate3:'#c3c9d3', gray:'#676c73', teal:'#2a9d8f', white:'#ffffff'};
+const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
+const lerp = (a, b, p) => a + (b - a) * p;
+const E = {out: p => 1 - Math.pow(1 - p, 3), inout: p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2, lin: p => p};
+const NS = 'http://www.w3.org/2000/svg';
+function mk(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function stext(parent, x, y, str, attrs = {}) { const t = mk('text', {x, y, ...attrs}, parent); t.textContent = str; return t; }
+function hex(h) { h = h.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); }
+function mix(a, b, p) { const A = hex(a), B = hex(b); return 'rgb(' + A.map((v, i) => Math.round(lerp(v, B[i], p))).join(',') + ')'; }
+function ramp(p) {
+  const st = ['#d1495b', '#e9a23b', '#8ab17d', '#2a9d8f', '#176a94'];
+  const x = clamp(p) * (st.length - 1), i = Math.min(st.length - 2, Math.floor(x));
+  return mix(st[i], st[i + 1], x - i);
+}
+function spokenWords(text) {
+  return text.split(/\s+/).filter(Boolean).reduce((n, tok) => {
+    const d = (tok.match(/\d/g) || []).length;
+    return n + (d ? Math.min(5, d + (/[.,]\d/.test(tok) ? 1 : 0)) : 1);
+  }, 0);
+}
+function forgetIdx(n = 10) {
+  let x = 20261211; const out = [];
+  while (out.length < n) { x = (x * 16807) % 2147483647; const k = x % 100; if (!out.includes(k)) out.push(k); }
+  return out;
+}
+const FORGET = forgetIdx();
+
+let TL = null;
+const BUILD = {};
+
+function api(s) {
+  const A = {
+    s, el: s.el,
+    cue(ph, dt = -0.2) {
+      const k = s.text.indexOf(ph);
+      if (k < 0) throw new Error(`cue "${ph}" not found in narration of slide ${s.id}`);
+      return Math.max(0.15, LEAD + s.speech * k / s.text.length + dt);
+    },
+    tw(t0, d, fn, ease = E.out) { s.tweens.push({t0, d, fn, ease}); },
+    frame(fn, busy = []) { s.frames.push(fn); for (const b of busy) s.busy.push(b); },
+    show(el, t0, o = {}) {
+      const d = o.d ?? 0.6, dy = o.dy ?? 20, dx = o.dx ?? 0, sc = o.scale;
+      A.tw(t0, d, p => {
+        el.style.opacity = p;
+        el.style.transform = `translate(${dx * (1 - p)}px,${dy * (1 - p)}px)` + (sc ? ` scale(${lerp(sc, 1, p)})` : '');
+      });
+      return el;
+    },
+    showSvg(el, t0, d = 0.6) { A.tw(t0, d, p => el.setAttribute('opacity', p)); return el; },
+    div(x, y, w, html, cls = '', style = '') {
+      const e = document.createElement('div');
+      e.className = 'abs ' + cls;
+      e.style.cssText = `left:${x}px;top:${y}px;` + (w ? `width:${w}px;` : '') + style;
+      e.innerHTML = html; s.el.appendChild(e); return e;
+    },
+    svg(x, y, w, h) {
+      const e = mk('svg', {width: w, height: h, viewBox: `0 0 ${w} ${h}`});
+      e.classList.add('abs'); e.style.left = x + 'px'; e.style.top = y + 'px';
+      s.el.appendChild(e); return e;
+    },
+    head(kicker, title) { A.div(120, 70, 1680, kicker, 'kicker'); A.div(120, 104, 1680, title, 'title'); },
+    // grow a line drawn with pathLength=1
+    draw(path, t0, d = 1.0, ease = E.inout) {
+      path.setAttribute('pathLength', 1); path.setAttribute('stroke-dasharray', '1 1');
+      A.tw(t0, d, p => path.setAttribute('stroke-dashoffset', 1 - p), ease);
+    },
+    // left-to-right wipe of an svg group through a clip rect
+    wipe(svgEl, group, x, y, w, h, t0, d = 1.2) {
+      const id = 'clip' + Math.random().toString(36).slice(2, 9);
+      const cp = mk('clipPath', {id}, mk('defs', {}, svgEl));
+      const r = mk('rect', {x, y, width: 0, height: h}, cp);
+      group.setAttribute('clip-path', `url(#${id})`);
+      A.tw(t0, d, p => r.setAttribute('width', Math.max(0, w * p)), E.inout);
+    },
+  };
+  return A;
+}
+
+function footer(s, i, n) {
+  if (i === 0) return;
+  const f = document.createElement('div');
+  f.className = 'abs foot'; f.style.cssText = 'left:120px;top:1030px';
+  f.textContent = 'Machine Unlearning by Matching Held-Out Behavior  ·  CS 289A';
+  s.el.appendChild(f);
+  const g = mk('svg', {width: 420, height: 10}); g.classList.add('abs');
+  g.style.left = (1800 - 420) + 'px'; g.style.top = '1034px'; s.el.appendChild(g);
+  const sw = (420 - (n - 1) * 8) / n;
+  for (let k = 0; k < n; k++) mk('rect', {x: k * (sw + 8), y: 2, width: sw, height: 5, rx: 2.5,
+    fill: k < i ? C.blue3 : k === i ? C.blue : C.faint}, g);
+}
+
+function init(cfg = {}) {
+  const stage = document.getElementById('stage');
+  stage.innerHTML = '';
+  const sp = cfg.speech || [];
+  TL = {slides: [], total: 0};
+  let t = 0;
+  NARRATION.forEach((n, i) => {
+    const speech = sp[i] != null ? sp[i] : spokenWords(n.text) / WPS;
+    const dur = LEAD + speech + (i === NARRATION.length - 1 ? LAST_TAIL : TAIL);
+    const el = document.createElement('section');
+    el.className = 'slide'; stage.appendChild(el);
+    const s = {i, id: n.id, section: n.section, text: n.text, start: t, dur, speech, el, tweens: [], frames: [], busy: []};
+    TL.slides.push(s);
+    footer(s, i, NARRATION.length);
+    BUILD[n.id](api(s));
+    t += dur;
+  });
+  TL.total = t;
+  return {total: t, lead: LEAD, slides: TL.slides.map(s => ({id: s.id, start: s.start, dur: s.dur, speech: s.speech}))};
+}
+
+function applySlide(s, tau) {
+  let anim = false;
+  for (const w of s.tweens) {
+    const r = (tau - w.t0) / w.d;
+    w.fn(w.ease(clamp(r)));
+    if (r > 0 && r < 1) anim = true;
+  }
+  for (const f of s.frames) f(tau);
+  for (const [a, b] of s.busy) if (tau > a && tau < b) anim = true;
+  return anim;
+}
+
+function setTime(t) {
+  const sl = TL.slides;
+  let i = sl.findIndex(s => t < s.start + s.dur);
+  if (i < 0) i = sl.length - 1;
+  const s = sl[i], tau = t - s.start;
+  for (const o of sl) if (o !== s && o !== sl[i - 1]) o.el.style.display = 'none';
+  let anim = false;
+  if (i > 0 && tau < XF) {
+    const p = sl[i - 1];
+    p.el.style.display = 'block'; p.el.style.opacity = 1; p.el.style.zIndex = 0;
+    applySlide(p, p.dur);
+    anim = true;
+  } else if (i > 0) sl[i - 1].el.style.display = 'none';
+  s.el.style.display = 'block'; s.el.style.zIndex = 1;
+  s.el.style.opacity = i > 0 ? E.inout(clamp(tau / XF)) : 1;
+  anim = applySlide(s, tau) || anim;
+  return {i, anim};
+}
+
+window.fontsReady = async () => {
+  await Promise.all(["400 30px 'Inter'", "650 30px 'Inter'", "italic 400 30px 'Inter'", "400 30px 'Instrument Serif'",
+    "italic 400 30px 'Instrument Serif'", "400 30px 'JetBrains Mono'", "400 30px 'STIX Two'", "italic 400 30px 'STIX Two'"]
+    .map(f => document.fonts.load(f)));
+  await document.fonts.ready;
+  return true;
+};
+
+// ---------------------------------------------------------------------------
+// Slide 1 · Title
+// ---------------------------------------------------------------------------
+BUILD.title = A => {
+  A.show(A.div(120, 268, 1000, 'CS 289A &nbsp;·&nbsp; Final project &nbsp;·&nbsp; UC Berkeley', 'kicker'), 0.1);
+  A.show(A.div(116, 318, 1000, 'Machine Unlearning<br>by Matching<br><em>Held-Out</em> Behavior', 'hero'), 0.25, {d: 0.9, dy: 30});
+  A.show(A.div(120, 726, 1000, 'Bohan Lyu &nbsp;·&nbsp; Bingda Tang &nbsp;·&nbsp; Yangzhen Wu', 'body', 'font-size:34px;font-weight:500'), 0.7);
+  A.show(A.div(120, 790, 1000, 'University of California, Berkeley', 'small', 'font-size:26px'), 0.85);
+  const g = A.svg(1150, 236, 600, 600);
+  const cells = [];
+  for (let r = 0; r < 10; r++) for (let c = 0; c < 10; c++) {
+    const rect = mk('rect', {x: c * 60 + 6, y: r * 60 + 6, width: 48, height: 48, rx: 11, fill: C.faint, opacity: 0}, g);
+    cells.push(rect);
+    A.tw(0.3 + (r + c) * 0.04, 0.5, p => rect.setAttribute('opacity', p));
+  }
+  const t1 = A.cue('presenting machine unlearning', 0.1), t2 = t1 + 1.5;
+  FORGET.forEach((k, j) => {
+    const rect = cells[k];
+    A.frame(tau => {
+      const p1 = E.out(clamp((tau - t1 - j * 0.06) / 0.45)), p2 = E.out(clamp((tau - t2 - j * 0.06) / 0.6));
+      rect.setAttribute('fill', p2 > 0 ? mix(C.rose, C.bg, p2) : mix(C.faint, C.rose, p1));
+      rect.setAttribute('stroke', C.rose); rect.setAttribute('stroke-width', 2.5 * p2);
+      rect.setAttribute('stroke-dasharray', '7 6');
+    }, [[t1, t2 + 1.4]]);
+  });
+  const lg = A.div(1156, 856, 620, '<span style="color:var(--rose)">■</span>&nbsp; data to forget &nbsp;&nbsp; <span style="color:#cfc9bd">■</span>&nbsp; data to keep', 'small');
+  A.show(lg, t1 + 0.3);
+};
+
+// ---------------------------------------------------------------------------
+// Slide 2 · Problem
+// ---------------------------------------------------------------------------
+BUILD.problem = A => {
+  A.head('Motivation', 'Making a trained model <em>forget</em>');
+  A.div(120, 246, 560, 'Training set <span class="m"><i>D</i></span> · 45,000 CIFAR-10 images', 'lbl');
+  const g = A.svg(120, 290, 520, 520);
+  const cells = [];
+  for (let r = 0; r < 10; r++) for (let c = 0; c < 10; c++)
+    cells.push(mk('rect', {x: c * 52 + 5, y: r * 52 + 5, width: 42, height: 42, rx: 9, fill: '#d9d4c9'}, g));
+  const tf = A.cue('forget training data');
+  FORGET.forEach((k, j) => A.tw(tf + j * 0.05, 0.4, p => cells[k].setAttribute('fill', mix('#d9d4c9', C.rose, p))));
+  A.show(A.div(120, 828, 600, '<span style="color:var(--rose)">■</span>&nbsp; Forget set <span class="m"><i>D</i><sub>f</sub></span>: random 10% (4,500)', 'lbl', 'color:var(--ink)'), tf + 0.3);
+  A.show(A.div(120, 868, 600, '<span style="color:#cfc9bd">■</span>&nbsp; Retain set <span class="m"><i>D</i><sub>r</sub></span>: the other 40,500', 'lbl', 'color:var(--ink)'), tf + 0.5);
+  const tc = A.cue('user withdraws consent');
+  A.show(A.div(120, 930, 700, 'e.g. consent withdrawn · mislabeled · copyrighted · poisoned', 'small', 'font-style:italic'), tc);
+
+  // Right: three rows of the flow diagram
+  const box = (x, y, w, t, s, color, extra = '') =>
+    A.div(x, y, w, `<div class="t">${t}</div><div class="s">${s}</div>`, 'box', `border-color:${color};${extra}`);
+  const arrow = (x1, x2, y, color, label, lblColor) => {
+    const sv = A.svg(x1, y - 50, x2 - x1, 100);
+    const p = mk('path', {d: `M6 50 H${x2 - x1 - 18}`, stroke: color, 'stroke-width': 4, fill: 'none'}, sv);
+    mk('path', {d: `M${x2 - x1 - 22} 38 L${x2 - x1 - 4} 50 L${x2 - x1 - 22} 62 Z`, fill: color}, sv);
+    const l = A.div(x1, y - 74, x2 - x1, label, 'arrow-lbl', `color:${lblColor || C.muted}`);
+    return [sv, l];
+  };
+  const bA = box(800, 266, 340, 'Original <span class="m"><i>f</i><sub>0</sub></span>', 'trained on all of <span class="m"><i>D</i></span>', C.slate);
+  A.show(bA, 0.35);
+  const t2 = A.cue('The gold standard');
+  const bB1 = box(800, 486, 340, 'Retain set <span class="m"><i>D</i><sub>r</sub></span>', 'the data that remains', '#cfc9bd');
+  const [aB, aBl] = arrow(1150, 1440, 548, C.orange, 'train from scratch<br>182 epochs');
+  const bB2 = box(1450, 486, 350, 'Retrain <span class="m"><i>f</i><sub>★</sub></span>', 'the gold standard', C.orange, 'border-width:3px');
+  A.show(bB1, t2); A.show(aB, t2 + 0.25, {dy: 0, dx: -20}); A.show(aBl, t2 + 0.25); A.show(bB2, A.cue('Retrain, retrains', -0.4));
+  const tx = A.cue("but it's expensive");
+  A.show(A.div(1150, 600, 290, 'exact, but expensive', 'arrow-lbl', 'color:var(--rose);font-weight:650'), tx);
+  const t3 = A.cue('cheap update');
+  const bC1 = box(800, 736, 340, 'Original <span class="m"><i>f</i><sub>0</sub></span>', '+ the deletion request', C.slate);
+  const [aC, aCl] = arrow(1150, 1440, 798, C.blue, 'cheap update<br>~10 epochs', C.blue);
+  const bC2 = box(1450, 736, 350, 'Unlearned <span class="m"><i>f</i><sub>u</sub></span>', 'should behave like Retrain', C.blue, 'border-width:3px');
+  A.show(bC1, t3 - 0.3); A.show(aC, t3, {dy: 0, dx: -20}); A.show(aCl, t3); A.show(bC2, t3 + 0.3);
+  const tb = A.cue('behaves like Retrain');
+  A.show(A.div(1555, 636, 140, '≈', '', 'font:400 84px/1 "STIX Two";color:var(--blue);text-align:center'), tb, {dy: 0, scale: 0.6});
+};
+
+// ---------------------------------------------------------------------------
+// Slide 3 · Observation
+// ---------------------------------------------------------------------------
+BUILD.observation = A => {
+  A.head('Key observation', 'What does Retrain do with the deleted images?');
+  A.div(120, 250, 760, 'Accuracy on the 4,500 deleted images', 'lbl');
+  const rows = [
+    ['Original', 100.0, C.slate, A.cue('the original model gets them')],
+    ['Retrain', 94.73, C.orange, A.cue('Retrain still gets')],
+    ['Retrain, on test images', 94.41, C.orange3, A.cue('like test images')],
+  ];
+  rows.forEach(([name, v, col, t0], k) => {
+    const y = 300 + k * 92;
+    const lab = A.div(120, y, 330, name, 'body', 'font-size:27px;font-weight:550;line-height:48px;white-space:nowrap');
+    const bar = A.div(460, y + 4, 0, '', '', `height:40px;border-radius:6px;background:${col}`);
+    const val = A.div(460, y, 140, v.toFixed(1) + '%', 'num', 'line-height:48px');
+    A.show(lab, t0, {dy: 0, dx: -10});
+    A.tw(t0, 0.9, p => { bar.style.width = (420 * v / 100 * p) + 'px'; val.style.left = (470 + 420 * v / 100 * p) + 'px'; val.style.opacity = p; }, E.inout);
+  });
+  // density chart (real data: ResNet-18, deletion split 43)
+  const D = DATA.density, sv = A.svg(1010, 280, 790, 440);
+  const X = v => 40 + (v + 4) / 17 * 720, ymax = Math.max(...D.original, ...D.retrain) * 1.04, Y = d => 360 - d / ymax * 330;
+  mk('line', {x1: 40, x2: 760, y1: 360, y2: 360, stroke: '#bdb7ab', 'stroke-width': 2}, sv);
+  [[0, '0.5'], [2.197, '0.9'], [4.595, '0.99'], [6.907, '0.999'], [9.21, '0.9999']].forEach(([v, l]) => {
+    mk('line', {x1: X(v), x2: X(v), y1: 360, y2: 370, stroke: '#bdb7ab', 'stroke-width': 2}, sv);
+    stext(sv, X(v), 398, l, {'text-anchor': 'middle', 'font-size': 21, fill: C.muted});
+  });
+  stext(sv, 400, 436, 'probability of the true label (log-odds scale)  →  more confident', {'text-anchor': 'middle', 'font-size': 21, fill: C.muted});
+  const area = (arr) => 'M' + X(D.x[0]) + ' ' + Y(0) + D.x.map((x, i) => ` L${X(x).toFixed(1)} ${Y(arr[i]).toFixed(1)}`).join('') + ` L${X(D.x[D.x.length - 1])} ${Y(0)} Z`;
+  const gO = mk('g', {opacity: 0}, sv);
+  mk('path', {d: area(D.original), fill: C.slate, 'fill-opacity': 0.28, stroke: C.slate, 'stroke-width': 3}, gO);
+  const gR = mk('g', {}, sv);
+  mk('path', {d: area(D.retrain), fill: C.orange, 'fill-opacity': 0.22, stroke: C.orange, 'stroke-width': 3.5}, gR);
+  A.showSvg(gO, rows[0][3] + 0.2);
+  const tl = A.cue('just less confidently');
+  A.wipe(sv, gR, 0, 0, 790, 440, tl - 0.2, 1.4);
+  A.show(A.div(1010, 250, 760, 'Confidence on the deleted images', 'lbl'), rows[0][3]);
+  const lg = A.div(1520, 300, 280, `<div><span style="color:${C.slate}">■</span>&nbsp; Original</div><div style="margin-top:6px"><span style="color:${C.orange}">■</span>&nbsp; Retrain</div>`, 'body', 'font-size:24px');
+  A.show(lg, rows[0][3] + 0.2);
+  const ann = A.div(1050, 452, 330, 'Retrain: a long tail of<br>low-confidence images', 'small', 'color:#b35f12;font-weight:550;font-size:23px');
+  A.show(ann, tl + 1.0);
+  const sa = A.svg(1010, 280, 790, 440);
+  const ap = mk('path', {d: `M${X(-1.2)} 232 Q ${X(-0.3)} 300 ${X(0.6)} 334`, stroke: '#b35f12', 'stroke-width': 2.5, fill: 'none'}, sa);
+  A.draw(ap, tl + 1.1, 0.5);
+  // Banner + chips
+  const tu = A.cue("to Retrain, they're simply unseen");
+  A.show(A.div(120, 776, 1680, 'To Retrain, deleted images are simply <em>unseen</em> images.', 'big', 'font-size:58px'), tu);
+  const tw = A.cue('instead of forcing wrong labels');
+  A.show(A.div(120, 880, 0, '✗&nbsp; Force wrong labels (random labeling, SalUn)', 'chip', `border:2px solid ${C.rose};color:${C.rose};background:#fff`), tw);
+  A.show(A.div(820, 880, 0, '✓&nbsp; Match the confidence of unseen data', 'chip', `background:${C.blue};color:#fff;border:2px solid ${C.blue}`), A.cue('we match the confidence'));
+};
+
+// ---------------------------------------------------------------------------
+// Slide 4 · Percentile matching (schematic)
+// ---------------------------------------------------------------------------
+BUILD.matching = A => {
+  A.head('Method · 1 / 3', 'Percentile-matched confidence targets');
+  const tf = A.cue('true-class log-odds', -0.5);
+  const f = A.div(120, 222, 1100,
+    `<span class="lbl" style="color:var(--ink);font-weight:600">Confidence score</span>&nbsp;&nbsp;
+     <span class="m" style="font-size:42px"><i>s</i> = log <span class="frac"><span><i>p<sub>y</sub></i></span><span>1 − <i>p<sub>y</sub></i></span></span></span>
+     &nbsp;&nbsp;<span class="small">log-odds of the true class <span class="m"><i>y</i></span></span>`, '', 'display:flex;align-items:center;gap:6px;height:90px');
+  A.show(f, tf);
+  A.show(A.div(1240, 240, 560, 'spreads out saturated probabilities:<br>0.99 → 4.6 &nbsp;·&nbsp; 0.999 → 6.9 &nbsp;·&nbsp; 0.9999 → 9.2', 'small', 'font-size:21px'), tf + 0.5);
+
+  const S = DATA.schematic, n = S.original.length; // 19 quantiles (5th..95th)
+  const sv = A.svg(120, 360, 1680, 560);
+  const X = v => 330 + (v + 1.5) / 13 * 1320;
+  const y1 = 92, y2 = 330, yAx = 440;
+  mk('line', {x1: 330, x2: 1650, y1: yAx, y2: yAx, stroke: '#bdb7ab', 'stroke-width': 2}, sv);
+  for (let v = 0; v <= 10; v += 2) {
+    mk('line', {x1: X(v), x2: X(v), y1: yAx, y2: yAx + 10, stroke: '#bdb7ab', 'stroke-width': 2}, sv);
+    stext(sv, X(v), yAx + 38, v, {'text-anchor': 'middle', 'font-size': 22, fill: C.muted});
+  }
+  stext(sv, 990, yAx + 78, 'confidence score s (true-class log-odds)  →  more confident', {'text-anchor': 'middle', 'font-size': 22, fill: C.muted});
+  stext(sv, 1650, -24, 'schematic · one class', {'text-anchor': 'end', 'font-size': 20, fill: '#a3a9b3', 'font-style': 'italic'});
+  // lanes (simple beeswarm so dots do not overlap)
+  const lanes = xs => { const placed = [[], [], []], off = [0, -1, 1], out = [];
+    xs.forEach(x => { for (const L of [0, 1, 2]) { if (placed[L].every(px => Math.abs(px - x) > 27)) { placed[L].push(x); out.push(off[L] * 26); return; } } out.push(0); });
+    return out; };
+  const x1 = S.original.map(X), x2 = S.retrain.map(X), l1 = lanes(x1), l2 = lanes(x2);
+  const labRow = (y, a, b, col) => {
+    const g = mk('g', {opacity: 0}, sv);
+    stext(g, 0, y - 6, a, {'font-size': 29, 'font-weight': 650, fill: col});
+    stext(g, 0, y + 26, b, {'font-size': 21, fill: C.muted});
+    return g;
+  };
+  const tA = A.cue('Within each class'), tR = A.cue('we rank deleted images'), tH = A.cue('a held-out image'),
+        tL = A.cue('at the same percentile'), tHi = A.cue('a deleted cat at the 20th'), tM = A.cue('gets the confidence'),
+        tP = A.cue('of the 20th-percentile', 0.3);
+  A.showSvg(labRow(y1, 'Deleted cats', "Original's score", C.rose), tA);
+  A.showSvg(labRow(y2, 'Held-out cats', 'never trained on', C.teal), tH);
+  const J = 3; // 20th percentile (dots are the 5th, 10th, ..., 95th percentiles)
+  const gl = mk('g', {}, sv), gg = mk('g', {}, sv), gd = mk('g', {}, sv);
+  const lines = [], ghosts = [], d1 = [], d2 = [];
+  for (let j = 0; j < n; j++) {
+    lines.push(mk('line', {x1: x1[j], y1: y1 + l1[j], x2: x2[j], y2: y2 + l2[j], stroke: ramp(j / (n - 1)), 'stroke-width': 2.5, opacity: 0}, gl));
+    ghosts.push(mk('circle', {cx: x1[j], cy: y1 + l1[j], r: 12, fill: 'none', stroke: '#b9b3a7', 'stroke-width': 2, 'stroke-dasharray': '4 4', opacity: 0}, gg));
+    d2.push(mk('circle', {cx: x2[j], cy: y2 + l2[j], r: 12, fill: ramp(j / (n - 1)), stroke: '#fff', 'stroke-width': 2, opacity: 0}, gd));
+    d1.push(mk('circle', {cx: x1[j], cy: y1 + l1[j], r: 12, fill: '#b9b3a7', stroke: '#fff', 'stroke-width': 2, opacity: 0}, gd));
+  }
+  const hl1 = mk('circle', {cx: x1[J], cy: y1 + l1[J], r: 21, fill: 'none', stroke: C.ink, 'stroke-width': 3, opacity: 0}, sv);
+  const hl2 = mk('circle', {cx: x2[J], cy: y2 + l2[J], r: 21, fill: 'none', stroke: C.ink, 'stroke-width': 3, opacity: 0}, sv);
+  const tx1 = stext(sv, x1[J], y1 - 46, '20th percentile', {'text-anchor': 'middle', 'font-size': 23, 'font-weight': 650, fill: C.ink, opacity: 0});
+  const tx2 = stext(sv, x2[J], y2 + 58, '20th percentile', {'text-anchor': 'middle', 'font-size': 23, 'font-weight': 650, fill: C.ink, opacity: 0});
+  const tx3 = stext(sv, x2[J], y1 - 46, 'target', {'text-anchor': 'middle', 'font-size': 23, 'font-weight': 650, fill: C.blue, opacity: 0});
+  const ord = stext(sv, 330, y1 - 52, '← harder images', {'font-size': 20, fill: C.muted, opacity: 0});
+  const ord2 = stext(sv, 1650, y1 - 52, 'easier images →', {'text-anchor': 'end', 'font-size': 20, fill: C.muted, opacity: 0});
+  const ease = E.inout;
+  A.frame(tau => {
+    const pA = E.out(clamp((tau - tA) / 0.6)), pH = E.out(clamp((tau - tH) / 0.6));
+    const dim = clamp((tau - tHi) / 0.4) - clamp((tau - tP) / 0.5);
+    const pHi = clamp((tau - tHi) / 0.4);
+    for (let j = 0; j < n; j++) {
+      const pc = E.out(clamp((tau - tR - j * 0.05) / 0.4));
+      const pl = ease(clamp((tau - tL - j * 0.03) / 0.7));
+      const pm = j === J ? ease(clamp((tau - tM) / 0.9)) : ease(clamp((tau - tP - Math.abs(j - J) * 0.03) / 0.8));
+      const focus = j === J ? 1 : 1 - 0.78 * dim;
+      const cx = lerp(x1[j], x2[j], pm), cy = y1 + lerp(l1[j], l2[j], pm);
+      d1[j].setAttribute('cx', cx); d1[j].setAttribute('cy', cy);
+      d1[j].setAttribute('fill', pc > 0 ? mix('#b9b3a7', hexOf(ramp(j / (n - 1))), pc) : '#b9b3a7');
+      d1[j].setAttribute('opacity', clamp(pA * 1.5 - j * 0.02) * focus);
+      d2[j].setAttribute('opacity', clamp(pH * 1.5 - j * 0.02) * focus);
+      const ln = lines[j];
+      ln.setAttribute('x1', cx); ln.setAttribute('y1', cy);
+      ln.setAttribute('x2', lerp(cx, x2[j], pl));
+      ln.setAttribute('y2', lerp(cy, y2 + l2[j], pl));
+      ln.setAttribute('opacity', (pl > 0 ? 0.55 : 0) * focus);
+      ghosts[j].setAttribute('opacity', clamp(pm * 3) * (pm > 0.02 && Math.abs(x1[j] - x2[j]) > 20 ? 0.9 : 0) * focus);
+    }
+    const pM = ease(clamp((tau - tM) / 0.9));
+    hl1.setAttribute('opacity', pHi); hl2.setAttribute('opacity', pHi);
+    hl1.setAttribute('cx', lerp(x1[J], x2[J], pM)); hl1.setAttribute('cy', y1 + lerp(l1[J], l2[J], pM));
+    tx1.setAttribute('opacity', pHi * (1 - clamp(pM * 2))); tx2.setAttribute('opacity', pHi);
+    tx3.setAttribute('opacity', clamp(pM * 2 - 1));
+    ord.setAttribute('opacity', E.out(clamp((tau - tR - 0.6) / 0.5))); ord2.setAttribute('opacity', E.out(clamp((tau - tR - 0.6) / 0.5)));
+  }, [[tA, tA + 1.2], [tR, tR + 2], [tH, tH + 1.2], [tL, tL + 1.4], [tHi, tHi + 0.5], [tM, tM + 1], [tP, tP + 2.2]]);
+  const cap = A.div(120, 948, 1680,
+    `<span class="m" style="font-size:36px"><i>t<sub>j</sub></i> = <i>Q<sub>c</sub></i>(<i>r<sub>j</sub></i>)</span>
+     <span class="small" style="margin-left:22px;font-size:24px">target = held-out score at the same within-class percentile · ranking preserved: easy images stay confident, hard ones drop most</span>`, '');
+  A.show(cap, tP + 0.3);
+};
+function hexOf(rgb) { const m = rgb.match(/\d+/g).map(Number); return '#' + m.map(v => v.toString(16).padStart(2, '0')).join(''); }
+
+// ---------------------------------------------------------------------------
+// Slide 5 · Calibration
+// ---------------------------------------------------------------------------
+BUILD.calibration = A => {
+  A.head('Method · 2 / 3', "Correcting Original's over-confidence");
+  const t0 = A.cue('saw 10% more data', -0.4);
+  const bars = [['Original trained on 45,000 images', 600, C.slate], ['Retrain on 40,500 images', 540, C.orange]];
+  bars.forEach(([l, w, c], k) => {
+    const b = A.div(120, 238 + k * 52, 0, '', '', `height:34px;border-radius:5px;background:${c}`);
+    const tl = A.div(140 + w, 238 + k * 52, 520, l, 'body', 'font-size:24px;line-height:34px');
+    A.tw(t0 + k * 0.3, 0.8, p => b.style.width = (w * p) + 'px', E.inout);
+    A.show(tl, t0 + k * 0.3 + 0.3, {dy: 0, dx: -10});
+  });
+  const Cd = DATA.correction, sv = A.svg(120, 372, 920, 500);
+  const X = p => 100 + p / 100 * 780, Y = v => 40 + (0.4 - v) / 1.2 * 360;
+  mk('rect', {x: X(5), y: 20, width: X(20) - X(5), height: 400, fill: '#e3eef5', opacity: 0, id: 'band'}, sv);
+  const band = sv.lastChild;
+  [-0.8, -0.4, 0, 0.4].forEach(v => {
+    mk('line', {x1: 100, x2: 880, y1: Y(v), y2: Y(v), stroke: v === 0 ? '#9c968a' : '#e6e2d9', 'stroke-width': v === 0 ? 2 : 1.5}, sv);
+    stext(sv, 88, Y(v) + 7, (v > 0 ? '+' : '') + v.toFixed(1), {'text-anchor': 'end', 'font-size': 21, fill: C.muted});
+  });
+  [0, 20, 40, 60, 80, 100].forEach(p => stext(sv, X(p), 440, p, {'text-anchor': 'middle', 'font-size': 21, fill: C.muted}));
+  stext(sv, 490, 478, 'held-out percentile  (hard images ← → easy images)', {'text-anchor': 'middle', 'font-size': 21, fill: C.muted});
+  const yl = stext(sv, 0, 0, 'Retrain − Original (log-odds)', {'text-anchor': 'middle', 'font-size': 21, fill: C.muted, transform: `translate(24 ${Y(-0.2)}) rotate(-90)`});
+  const line = (arr) => Cd.p.map((p, i) => (i ? 'L' : 'M') + X(p).toFixed(1) + ' ' + Y(arr[i]).toFixed(1)).join(' ');
+  const gRaw = mk('g', {}, sv); mk('path', {d: line(Cd.raw), stroke: '#8f8a80', 'stroke-width': 2, fill: 'none', opacity: 0.85}, gRaw);
+  const gSm = mk('g', {}, sv); mk('path', {d: line(Cd.smooth), stroke: C.blue, 'stroke-width': 5, fill: 'none'}, gSm);
+  const tH = A.cue('on hard unseen images');
+  A.wipe(sv, gRaw, 0, 0, 920, 500, tH, 1.6);
+  const tHalf = A.cue('half a log-odd');
+  A.tw(tHalf, 0.6, p => band.setAttribute('opacity', p));
+  const ann = A.div(120 + X(22), 372 + Y(-0.62) - 4, 420, '≈ −0.5 log-odds on the<br>hardest 5–20% of images', 'small', 'color:var(--ink);font-weight:600;font-size:23px');
+  A.show(ann, tHalf + 0.2);
+  const tCurve = A.cue('correction curve');
+  A.wipe(sv, gSm, 0, 0, 920, 500, tCurve - 0.1, 1.3);
+  const lg = A.div(730, 372 + 268, 460, `<div><span style="color:#8f8a80">━</span>&nbsp; raw difference</div>`, 'small', 'font-size:22px');
+  A.show(lg, tH + 0.4);
+  const lg2 = A.div(730, 372 + 302, 460, `<div><span style="color:${C.blue}">━</span>&nbsp; smoothed correction Δ(r)</div>`, 'small', 'font-size:22px;color:var(--blue)');
+  A.show(lg2, tCurve + 0.6);
+  A.show(A.div(120, 880, 940, 'Held-out images, development split. Below zero: Retrain is less confident than Original.', 'small', 'font-size:21px'), tH + 0.6);
+  // right column
+  const tL = A.cue('So we lower the targets');
+  A.show(A.div(1110, 372, 690, `<span class="m" style="font-size:46px"><i>t<sub>j</sub></i> = <i>Q<sub>c</sub></i>(<i>r<sub>j</sub></i>) <span style="color:var(--blue)">+ Δ(<i>r<sub>j</sub></i>)</span> <span style="color:var(--teal)">+ <i>b</i></span></span>`, ''), tL);
+  A.show(A.div(1110, 470, 690, '<h3 style="color:var(--teal)">Constant offset <span class="m"><i>b</i></span></h3><p>Lower every target (e.g. <span class="m"><i>b</i></span> = −2). Picked once on a development split; no new Retrain for later requests.</p>', 'card'), A.cue('constant offset'));
+  A.show(A.div(1110, 690, 690, '<h3 style="color:var(--blue)">Correction curve Δ(<span class="m"><i>r</i></span>)</h3><p>The smoothed gap at each percentile (left). Measured from one development Retrain, then reused.</p>', 'card'), tCurve);
+};
+
+// ---------------------------------------------------------------------------
+// Slide 6 · Fine-tuning
+// ---------------------------------------------------------------------------
+BUILD.finetune = A => {
+  A.head('Method · 3 / 3', 'Fit the targets with a short fine-tune');
+  const te = A.cue('ten epochs instead of 182', -0.3);
+  [['Our update', 10, C.blue], ['Retrain from scratch', 182, C.orange]].forEach(([l, v, c], k) => {
+    const y = 232 + k * 58;
+    A.show(A.div(120, y, 340, l, 'body', 'font-size:26px;font-weight:550;line-height:42px'), te + k * 0.4, {dy: 0, dx: -10});
+    const b = A.div(440, y + 4, 0, '', '', `height:34px;border-radius:5px;background:${c}`);
+    const vl = A.div(450, y, 260, v + ' epochs', 'num', 'font-size:27px;line-height:42px');
+    A.tw(te + k * 0.4, 0.9, p => { b.style.width = (v / 182 * 1150 * p) + 'px'; vl.style.left = (456 + v / 182 * 1150 * p) + 'px'; vl.style.opacity = p; }, E.inout);
+  });
+  // loss
+  const tce = A.cue('cross-entropy', -0.3), tsq = A.cue('squared loss', -0.3);
+  A.show(A.div(120, 400, 300, '<span class="m" style="font-size:46px"><i>L</i>(<i>θ</i>) =</span>', '', 'line-height:60px'), tce);
+  A.show(A.div(285, 400, 400, `<div class="m" style="font-size:46px;line-height:60px">CE( <i>f<sub>θ</sub></i>(<i>x</i>), <i>y</i> )</div>
+      <div style="border-top:3px solid #9aa0aa;margin-top:8px;padding-top:8px" class="small">retained images: <b style="color:var(--ink)">stay accurate</b></div>`, ''), tce);
+  A.show(A.div(705, 400, 640, `<div class="m" style="font-size:46px;line-height:60px">+&nbsp; ( <i>s</i>(<i>f<sub>θ</sub></i>(<i>x<sub>i</sub></i>), <i>y<sub>i</sub></i>) − <i>t<sub>i</sub></i> )<sup>2</sup></div>
+      <div style="border-top:3px solid var(--blue);margin:8px 0 0 52px;padding-top:8px;color:var(--blue)" class="small">deleted images: <b>move confidence to target</b></div>`, ''), tsq);
+  // training timeline
+  const sv = A.svg(120, 600, 1680, 330);
+  const X0 = 250, X1 = 1660, ep = (X1 - X0) / 10, steps = 159;
+  const tf = A.cue('Forget batches come every ninth step', -0.2), tk = A.cue("so retain steps can't undo"), tlr = A.cue('the learning rate decays', -0.2);
+  stext(sv, 0, 48, 'steps', {'font-size': 24, 'font-weight': 600, fill: C.ink});
+  stext(sv, 0, 205, 'learning rate', {'font-size': 24, 'font-weight': 600, fill: C.ink});
+  const gS = mk('g', {opacity: 0}, sv);
+  for (let e = 0; e < 10; e++) mk('rect', {x: X0 + e * ep + 1, y: 26, width: ep - 2, height: 30, rx: 3, fill: '#d9d4c9'}, gS);
+  const ticks = [];
+  for (let e = 0; e < 10; e++) for (let k = 0; k < steps; k += 9) {
+    const x = X0 + (e * steps + k) / (10 * steps) * (X1 - X0);
+    ticks.push([x, mk('rect', {x: x - 1.5, y: 14, width: 3.4, height: 54, rx: 1, fill: C.blue, opacity: 0}, sv)]);
+  }
+  const head = mk('line', {x1: X0, x2: X0, y1: 4, y2: 78, stroke: C.ink, 'stroke-width': 2.5, opacity: 0}, sv);
+  const lgS = A.div(120 + X0, 600 + 84, 1400, `<span style="color:#bdb7ab">▬</span> retain batch (159 per epoch) &nbsp;&nbsp;&nbsp; <span style="color:${C.blue}">▮</span> forget batch, every 9th step (18 per epoch)`, 'small', 'font-size:21px');
+  A.showSvg(gS, tf - 0.4); A.show(lgS, tf);
+  const sweep = 2.4;
+  A.frame(tau => {
+    const p = clamp((tau - tf) / sweep), hx = X0 + p * (X1 - X0);
+    for (const [x, r] of ticks) r.setAttribute('opacity', p > 0 && x <= hx ? 1 : 0);
+    head.setAttribute('x1', hx); head.setAttribute('x2', hx); head.setAttribute('opacity', p > 0 && p < 1 ? 1 : 0);
+  }, [[tf, tf + sweep]]);
+  // learning-rate curve
+  const yTop = 160, yBot = 250;
+  mk('line', {x1: X0, x2: X1, y1: yBot, y2: yBot, stroke: '#bdb7ab', 'stroke-width': 2}, sv);
+  for (let e = 0; e <= 10; e++) {
+    mk('line', {x1: X0 + e * ep, x2: X0 + e * ep, y1: yBot, y2: yBot + 8, stroke: '#bdb7ab', 'stroke-width': 2}, sv);
+    stext(sv, X0 + e * ep, yBot + 34, e, {'text-anchor': 'middle', 'font-size': 20, fill: C.muted});
+  }
+  stext(sv, X0 + 5 * ep, yBot + 64, 'epoch', {'text-anchor': 'middle', 'font-size': 20, fill: C.muted});
+  const lr = mk('path', {d: `M${X0} ${yTop} H${X0 + 8 * ep} L${X1} ${yBot}`, stroke: C.blue, 'stroke-width': 5, fill: 'none', 'stroke-linejoin': 'round'}, sv);
+  A.draw(lr, tlr, 1.4);
+  const lrl = stext(sv, X1, yTop - 16, 'decay to 0 over the last 2 epochs', {'text-anchor': 'end', 'font-size': 21, fill: C.blue, 'font-weight': 600, opacity: 0});
+  A.showSvg(lrl, tlr + 1.0);
+  A.show(A.div(120, 958, 1680, '<b style="color:var(--ink)">Why every 9th step?</b> Deleted images resemble retained ones, so retain-only steps restore their confidence and undo early forgetting.', 'small', 'font-size:23px'), tk);
+};
+
+// ---------------------------------------------------------------------------
+// Slide 7 · Evaluation
+// ---------------------------------------------------------------------------
+BUILD.evaluation = A => {
+  A.head('Evaluation', 'Goal: behave like Retrain');
+  const cards = [
+    ['UA', 'Forget error', 'error rate on the deleted images', '5.3%', '0.0%', A.cue('forget error')],
+    ['RA', 'Retain accuracy', 'accuracy on the remaining training images', '100%', '100%', A.cue('retain and test')],
+    ['TA', 'Test accuracy', 'accuracy on the CIFAR-10 test set', '94.4%', '94.9%', A.cue('test accuracy')],
+    ['MIA', 'Membership inference', 'share of deleted images a simple attack calls “not trained on”', '12.8%', '0.3%', A.cue('membership-inference rate')],
+  ];
+  cards.forEach(([code, name, desc, rv, ov, t0], k) => {
+    const c = A.div(120 + k * 427.7, 236, 397,
+      `<div style="font:500 20px 'JetBrains Mono';color:var(--muted)">${code}</div>
+       <h3 style="margin-top:6px">${name}</h3>
+       <p style="font-size:22px;color:var(--muted);height:96px">${desc}</p>
+       <div style="display:flex;align-items:baseline;gap:14px;margin-top:8px"><span style="font:650 54px 'Inter';color:var(--orange)">${rv}</span><span class="small" style="font-size:22px">Retrain</span></div>
+       <div class="small" style="font-size:22px;margin-top:2px">Original: ${ov}</div>`, 'card', 'height:340px');
+    A.show(c, t0, {dy: 26});
+  });
+  const tg = A.cue('The goal is to match', -0.3);
+  A.show(A.div(120, 624, 760, 'Match Retrain’s value, <em>not</em> maximize it.', 'big', 'font-size:50px'), tg);
+  A.show(A.div(900, 610, 900, `<span class="m" style="font-size:42px">AvgGap = <span class="frac" style="font-size:.7em"><span>1</span><span>4</span></span> Σ<sub><i>M</i></sub> | <i>M</i>(<i>f<sub>u</sub></i>) − <i>M</i>(Retrain) |</span>
+     <div class="small" style="font-size:21px;margin-top:4px">mean absolute gap over UA, RA, TA, MIA · percentage points · lower is better</div>`, ''), A.cue('average gap', -0.3));
+  const tr = A.cue('twelve frozen test runs', -0.4);
+  const steps = ['<b>Tune</b> on one development deletion split', '<b>Freeze</b> code and settings', '<b>Test</b> 12 runs: 7 new deletion splits + 5 new Original models, each with its own Retrain'];
+  const xs = [120, 590, 1000], ws = [420, 360, 800];
+  steps.forEach((h, k) => {
+    A.show(A.div(xs[k], 790, ws[k], `<span>${h}</span>`, 'card', 'padding:18px 24px;font:400 24px/1.35 Inter;min-height:104px;display:flex;align-items:center'), tr + k * 0.35, {dx: -16, dy: 0});
+    if (k < 2) A.show(A.div(xs[k] + ws[k] + 6, 818, 40, '→', '', 'font:400 40px Inter;color:var(--muted)'), tr + k * 0.35 + 0.2, {dy: 0});
+  });
+  A.show(A.div(120, 930, 1680, 'Baselines, same compute budget: gradient ascent · fine-tuning · ℓ1-sparse fine-tuning · random labeling · SalUn', 'small', 'font-size:22px'), tr + 1.0);
+};
+
+// ---------------------------------------------------------------------------
+// Slide 8 · Results  (numbers: Table 3 of the report; per-run gaps from data/confirmation.csv)
+// ---------------------------------------------------------------------------
+BUILD.results = A => {
+  A.head('Results · 12 test runs', 'How close do we get to Retrain?');
+  const rows = [
+    ['Original (no unlearning)', 4.559, 0.144, C.slate3, 0], ['Gradient ascent', 4.545, 0.161, C.slate3, 0],
+    ['ℓ1-sparse fine-tuning', 2.345, 0.343, C.slate3, 0], ['Fine-tuning', 2.227, 0.186, C.slate3, 0],
+    ['SalUn', 1.226, 0.184, C.gray, 0], ['Random labeling', 1.141, 0.116, C.slate3, 0],
+    ['Offset (ours)', 0.778, 0.258, C.blue3, 1], ['Offset+Decay (ours)', 0.477, 0.147, C.blue2, 1],
+    ['Curve+Decay (ours)', 0.336, 0.121, C.blue, 1]];
+  const sv = A.svg(120, 270, 1000, 680);
+  const BX = 330, SC = 120, RY = k => 20 + k * 68;
+  stext(sv, 0, -8, 'AvgGap to Retrain (percentage points, lower is better)', {'font-size': 22, fill: C.muted});
+  [0, 1, 2, 3, 4, 5].forEach(v => {
+    mk('line', {x1: BX + v * SC, x2: BX + v * SC, y1: 14, y2: 630, stroke: '#ebe8e1', 'stroke-width': 1.5}, sv);
+    stext(sv, BX + v * SC, 656, v, {'text-anchor': 'middle', 'font-size': 20, fill: C.muted});
+  });
+  const tOurs = A.cue('Our best variant', -0.3), tSal = A.cue('versus 1.23', -0.2);
+  rows.forEach(([name, m, sd, col, ours], k) => {
+    const t0 = ours ? tOurs + (k - 6) * 0.35 : 0.3 + k * 0.12;
+    const y = RY(k);
+    const lab = stext(sv, BX - 16, y + 27, name, {'text-anchor': 'end', 'font-size': 24, 'font-weight': ours ? 650 : 450, fill: ours ? C.blue : C.ink, opacity: 0});
+    const bar = mk('rect', {x: BX, y: y + 6, width: 0, height: 34, rx: 4, fill: col}, sv);
+    const wa = BX + (m - sd) * SC, wb = BX + (m + sd) * SC;
+    const wh = mk('path', {d: `M${wa} ${y + 15} V${y + 31} M${wa} ${y + 23} H${wb} M${wb} ${y + 15} V${y + 31}`, stroke: '#4b5260', 'stroke-width': 2, fill: 'none', opacity: 0}, sv);
+    const val = stext(sv, BX + (m + sd) * SC + 12, y + 31, m.toFixed(2), {'font-size': 23, 'font-weight': 650, fill: ours ? C.blue : C.ink, opacity: 0});
+    A.tw(t0, 0.9, p => { bar.setAttribute('width', m * SC * p); lab.setAttribute('opacity', Math.min(1, p * 2)); }, E.inout);
+    A.tw(t0 + 0.7, 0.4, p => { wh.setAttribute('opacity', p); val.setAttribute('opacity', p); });
+    if (name === 'SalUn') {
+      const ring = mk('rect', {x: BX - 300, y: y + 1, width: m * SC + 300 + sd * SC + 80, height: 44, rx: 8, fill: 'none', stroke: C.gray, 'stroke-width': 2, 'stroke-dasharray': '6 5', opacity: 0}, sv);
+      A.tw(tSal, 0.5, p => ring.setAttribute('opacity', p));
+    }
+  });
+  const tN = A.cue('Two independent Retrains', -0.2);
+  const nl = mk('line', {x1: BX + 0.175 * SC, x2: BX + 0.175 * SC, y1: 10, y2: 634, stroke: C.ink, 'stroke-width': 2.5, 'stroke-dasharray': '8 6'}, sv);
+  A.draw(nl, tN, 0.9);
+  const nt = A.div(120 + BX + 0.175 * SC + 12, 270 + 690, 700, 'Retrain vs. Retrain (noise floor): 0.18', 'small', 'font-size:22px;color:var(--ink);font-weight:600');
+  A.show(nt, tN + 0.4);
+  // slope chart: SalUn vs Curve+Decay per run
+  const tW = A.cue('winning all twelve runs', -0.3);
+  A.show(A.div(1200, 262, 600, 'Per run: closer to Retrain than SalUn in <b style="color:var(--blue)">12 / 12</b>', 'body', 'font-size:25px'), tW);
+  const ps = A.svg(1200, 320, 600, 360), G = DATA.gaps, YY = v => 330 - v / 1.6 * 300;
+  const gAx = mk('g', {opacity: 0}, ps);
+  [0, 0.5, 1.0, 1.5].forEach(v => {
+    mk('line', {x1: 60, x2: 560, y1: YY(v), y2: YY(v), stroke: '#ebe8e1', 'stroke-width': 1.5}, gAx);
+    stext(gAx, 48, YY(v) + 7, v.toFixed(1), {'text-anchor': 'end', 'font-size': 19, fill: C.muted});
+  });
+  stext(gAx, 0, -8, 'AvgGap per run', {'font-size': 19, fill: C.muted});
+  A.showSvg(gAx, tW);
+  const lS = stext(ps, 150, 362, 'SalUn', {'text-anchor': 'middle', 'font-size': 22, 'font-weight': 600, fill: C.gray, opacity: 0});
+  const lO = stext(ps, 470, 362, 'Curve+Decay', {'text-anchor': 'middle', 'font-size': 22, 'font-weight': 600, fill: C.blue, opacity: 0});
+  A.showSvg(lS, tW); A.showSvg(lO, tW);
+  G.SalUn.forEach((v, k) => {
+    const o = G.A2[k];
+    const ln = mk('path', {d: `M150 ${YY(v)} L470 ${YY(o)}`, stroke: '#9fb7c6', 'stroke-width': 2.2, fill: 'none'}, ps);
+    const a = mk('circle', {cx: 150, cy: YY(v), r: 7, fill: C.gray, opacity: 0}, ps);
+    const b = mk('circle', {cx: 470, cy: YY(o), r: 7, fill: C.blue, opacity: 0}, ps);
+    A.showSvg(a, tW + k * 0.05, 0.3); A.draw(ln, tW + 0.2 + k * 0.05, 0.8); A.showSvg(b, tW + 0.8 + k * 0.05, 0.3);
+  });
+  // fresh splits
+  const tF = A.cue('On fresh splits', -0.3);
+  A.show(A.div(1200, 720, 600, '7 fresh deletion splits only', 'body', 'font-size:25px;font-weight:600'), tF);
+  [['SalUn', 1.169, C.gray], ['Offset+Decay', 0.401, C.blue2], ['Curve+Decay', 0.381, C.blue]].forEach(([l, v, c], k) => {
+    const y = 770 + k * 46;
+    A.show(A.div(1200, y, 190, l, 'small', 'font-size:22px;color:var(--ink);line-height:36px'), tF + 0.2 + k * 0.15, {dy: 0});
+    const b = A.div(1390, y + 4, 0, '', '', `height:28px;border-radius:4px;background:${c}`);
+    const vv = A.div(1400, y, 100, v.toFixed(2), 'num', 'font-size:22px;line-height:36px');
+    A.tw(tF + 0.2 + k * 0.15, 0.8, p => { b.style.width = (v * 300 * p) + 'px'; vv.style.left = (1400 + v * 300 * p) + 'px'; vv.style.opacity = p; }, E.inout);
+  });
+  A.show(A.div(1200, 912, 620, 'constant offset ≈ curve → no new Retrain per request', 'small', 'font-size:22px;color:var(--blue);font-weight:600'), A.cue('so new requests', -0.3));
+};
+
+// ---------------------------------------------------------------------------
+// Slide 9 · Caveat  (numbers: Table 7 of the report, ResNet-18, deletion split 43)
+// ---------------------------------------------------------------------------
+BUILD.caveat = A => {
+  A.head('Limitations', 'What a small gap does not capture');
+  const sv = A.svg(120, 240, 940, 600);
+  const R1 = 215, R2 = R1 * Math.sqrt(237 / 245), target = 76 / 245 * Math.PI * R1 * R1;
+  const lens = d => { const a = R1 * R1 * Math.acos((d * d + R1 * R1 - R2 * R2) / (2 * d * R1)) + R2 * R2 * Math.acos((d * d + R2 * R2 - R1 * R1) / (2 * d * R2));
+    return a - 0.5 * Math.sqrt((-d + R1 + R2) * (d + R1 - R2) * (d - R1 + R2) * (d + R1 + R2)); };
+  let lo = Math.abs(R1 - R2) + 1, hi = R1 + R2 - 1;
+  for (let k = 0; k < 60; k++) { const mid = (lo + hi) / 2; if (lens(mid) > target) lo = mid; else hi = mid; }
+  const d = (lo + hi) / 2, cy = 300, c1 = 470 - d / 2, c2 = 470 + d / 2;
+  const id = 'vclip' + Math.random().toString(36).slice(2, 8);
+  mk('circle', {cx: c2, cy, r: R2}, mk('clipPath', {id}, mk('defs', {}, sv)));
+  const g1 = mk('g', {opacity: 0}, sv), g2 = mk('g', {opacity: 0}, sv), g3 = mk('g', {opacity: 0}, sv);
+  mk('circle', {cx: c1, cy, r: R1, fill: C.blue, 'fill-opacity': 0.13, stroke: C.blue, 'stroke-width': 3.5}, g1);
+  mk('circle', {cx: c2, cy, r: R2, fill: C.orange, 'fill-opacity': 0.13, stroke: C.orange, 'stroke-width': 3.5}, g2);
+  mk('circle', {cx: c1, cy, r: R1, fill: '#7d5ba6', 'fill-opacity': 0.30, 'clip-path': `url(#${id})`}, g3);
+  const tA = A.cue('our model and Retrain', -0.3), tN = A.cue('245 versus 237', -0.3), tS = A.cue('yet share only 76', -0.3);
+  A.showSvg(g1, tA); A.showSvg(g2, tA + 0.3);
+  const head1 = stext(sv, c1 - 90, 60, 'Curve+Decay (ours)', {'text-anchor': 'middle', 'font-size': 26, 'font-weight': 650, fill: C.blue, opacity: 0});
+  const head2 = stext(sv, c2 + 90, 60, 'Retrain', {'text-anchor': 'middle', 'font-size': 26, 'font-weight': 650, fill: C.orange, opacity: 0});
+  A.showSvg(head1, tA); A.showSvg(head2, tA + 0.3);
+  const n1 = stext(sv, c1 - 90, 556, '245 errors', {'text-anchor': 'middle', 'font-size': 30, 'font-weight': 650, fill: C.blue, opacity: 0});
+  const n2 = stext(sv, c2 + 90, 556, '237 errors', {'text-anchor': 'middle', 'font-size': 30, 'font-weight': 650, fill: C.orange, opacity: 0});
+  A.showSvg(n1, tN); A.showSvg(n2, tN + 0.3);
+  A.showSvg(g3, tS);
+  const reg = (x, num, lbl, col, t) => {
+    const a = stext(sv, x, cy + 6, num, {'text-anchor': 'middle', 'font-size': 56, 'font-weight': 700, fill: col, opacity: 0});
+    const b = stext(sv, x, cy + 42, lbl, {'text-anchor': 'middle', 'font-size': 22, fill: C.muted, opacity: 0});
+    A.showSvg(a, t); A.showSvg(b, t);
+  };
+  reg((c1 - R1 + (c2 - R2)) / 2 - 6, '169', 'only ours', C.blue, tS + 0.5);
+  reg((c1 + R1 + c2 - R2) / 2, '76', 'both', '#5b3f86', tS);
+  reg((c1 + R1 + c2 + R2) / 2 + 6, '161', 'only Retrain', C.orange, tS + 0.5);
+  A.show(A.div(120, 850, 940, 'Misclassified deleted images · ResNet-18, one deletion split · ≈13 shared expected by chance', 'small', 'font-size:21px'), tS + 0.6);
+  const tH = A.cue('Aggregate metrics hide this', -0.3), tK = A.cue('a stronger attack', -0.3);
+  const items = [
+    ['Same numbers, different images', 'Aggregate metrics match while individual predictions differ. We have not yet measured how much two Retrains disagree per image.', tH],
+    ['Weak privacy test', 'Our MIA sees only the true-class probability, exactly what we fit. Not a privacy guarantee; per-example attacks (LiRA, U-LiRA) not yet run.', tK],
+    ['Scope', 'Baselines use published settings. Only random 10% deletion on CIFAR-10, plus one small-ViT check.', tK + 1.4],
+  ];
+  items.forEach(([h, p, t], k) => A.show(A.div(1110, 250 + k * 228, 690, `<h3>${h}</h3><p style="font-size:23px">${p}</p>`, 'card', 'padding:22px 28px'), t));
+};
+
+// ---------------------------------------------------------------------------
+// Slide 10 · Conclusion
+// ---------------------------------------------------------------------------
+BUILD.conclusion = A => {
+  A.head('Takeaways', 'Treat deleted data as <em>unseen</em> data');
+  const cards = [
+    ['Match unseen confidence', 'Give each deleted image the confidence of a held-out image at the same within-class percentile.', A.cue('treat deleted data', -0.4)],
+    ['Calibrate the targets', 'Original is over-confident on unseen data, so lower the targets. A constant offset works on new splits.', A.cue('calibrate the targets', -0.3)],
+    ['Keep forgetting active', 'One forget batch every 9th step for 10 epochs, then decay the learning rate to zero.', A.cue('keep forgetting active', -0.3)],
+  ];
+  cards.forEach(([h, p, t], k) => A.show(A.div(120 + k * 570, 250, 540,
+    `<div style="width:54px;height:54px;border-radius:50%;background:var(--blue);color:#fff;font:650 28px/54px Inter;text-align:center;margin-bottom:18px">${k + 1}</div><h3>${h}</h3><p>${p}</p>`,
+    'card', 'height:330px'), t, {dy: 26}));
+  const tT = A.cue('Thanks for watching', -0.6);
+  const stats = [['0.34', 'AvgGap to Retrain', C.blue], ['1.23', 'SalUn', C.gray], ['0.18', 'Retrain vs. Retrain', C.ink], ['10 vs 182', 'epochs', C.ink]];
+  stats.forEach(([v, l, c], k) => A.show(A.div(120 + k * 420, 640, 400,
+    `<div style="font:650 60px/1 Inter;color:${c}">${v}</div><div class="small" style="margin-top:10px;font-size:23px">${l}</div>`, ''), tT - 1.2 + k * 0.15));
+  A.show(A.div(120, 640 + 130, 1680, '', '', 'height:2px;background:var(--faint)'), tT - 0.6);
+  A.show(A.div(120, 820, 900, 'Thanks for watching!', 'big', 'font-size:66px'), tT);
+  A.show(A.div(120, 912, 1680, 'Bohan Lyu · Bingda Tang · Yangzhen Wu &nbsp;&nbsp;|&nbsp;&nbsp; <span style="font-family:\'JetBrains Mono\';font-size:22px">github.com/Imbernoulli/unlearning-counterfactual-matching</span>', 'small', 'font-size:23px'), tT + 0.3);
+};
+
+// ---------------------------------------------------------------------------
+// Live preview (open this file in Chrome/Edge). render.py drives setTime itself.
+// ---------------------------------------------------------------------------
+(function preview() {
+  if (/[?&]render=1/.test(location.search)) { document.body.classList.add('render'); return; }
+  const wrap = document.getElementById('wrap'), pr = document.getElementById('prompter');
+  const fit = () => { const s = Math.min(innerWidth / W, (innerHeight - 120) / H); wrap.style.transform = `scale(${s})`; wrap.style.left = ((innerWidth - W * s) / 2) + 'px'; };
+  addEventListener('resize', fit); fit();
+  window.fontsReady().then(() => {
+    init();
+    let t = 0, playing = true, last = performance.now(), shown = -1;
+    const loop = now => {
+      if (playing) t = Math.min(TL.total, t + (now - last) / 1000);
+      last = now;
+      const r = setTime(t);
+      if (r.i !== shown || !playing || t >= TL.total) {
+        shown = r.i;
+        const s = TL.slides[r.i];
+        pr.innerHTML = `<b>${r.i + 1}/${TL.slides.length} · ${s.section}</b> &nbsp; ${s.text}<div class="keys">${fmt(t)} / ${fmt(TL.total)} &nbsp;·&nbsp; Space: play/pause &nbsp;·&nbsp; ← →: previous/next slide &nbsp;·&nbsp; R: restart${playing ? '' : ' &nbsp;·&nbsp; PAUSED'}</div>`;
+      }
+      requestAnimationFrame(loop);
+    };
+    const fmt = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+    addEventListener('keydown', e => {
+      const i = setTime(t).i;
+      if (e.key === ' ') { playing = !playing; e.preventDefault(); }
+      if (e.key === 'ArrowRight') t = TL.slides[Math.min(i + 1, TL.slides.length - 1)].start + 0.001;
+      if (e.key === 'ArrowLeft') t = TL.slides[Math.max(i - 1, 0)].start + 0.001;
+      if (e.key === 'r' || e.key === 'R') t = 0;
+      shown = -1;
+    });
+    requestAnimationFrame(loop);
+  });
+})();
+</script>
+</body>
+</html>

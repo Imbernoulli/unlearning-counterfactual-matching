@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Record the narration · one clip per slide</title>
+<style>
+@font-face{font-family:'Inter';src:url(fonts/InterVariable.ttf);font-weight:100 900}
+@font-face{font-family:'Instrument Serif';src:url(fonts/InstrumentSerif-Regular.ttf)}
+:root{--bg:#FBFAF7;--ink:#1c2230;--muted:#6b7280;--line:#d9d4c9;--blue:#176a94;--rose:#d1495b;--ok:#2a9d8f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.5 'Inter',system-ui,sans-serif;display:grid;grid-template-columns:300px 1fr;height:100vh}
+aside{border-right:1px solid var(--line);padding:22px 18px;overflow:auto;background:#fff}
+aside h1{font:400 30px/1.1 'Instrument Serif';margin:0 0 4px}
+aside .sub{color:var(--muted);font-size:14px;margin-bottom:16px}
+.item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;cursor:pointer;margin-bottom:2px}
+.item:hover{background:#f3f1ec}
+.item.on{background:#e8f1f6}
+.item .n{width:26px;height:26px;border-radius:50%;background:#e6e2d9;font-weight:650;font-size:13px;display:grid;place-items:center;flex:none}
+.item.done .n{background:var(--ok);color:#fff}
+.item .d{margin-left:auto;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.total{margin-top:16px;padding:14px;border-radius:12px;background:#f3f1ec;font-size:15px}
+.total b{font-size:24px;display:block;font-variant-numeric:tabular-nums}
+.total.bad{background:#fbe5e8;color:#8f1d2c}
+main{padding:24px 36px;overflow:auto;display:flex;flex-direction:column;gap:18px}
+.top{display:flex;gap:24px;align-items:flex-start}
+.thumb{width:46%;max-width:620px;border-radius:10px;border:1px solid var(--line);background:#fff;aspect-ratio:16/9;object-fit:cover}
+.meta{flex:1}
+.meta .k{color:var(--blue);font-weight:650;letter-spacing:.12em;text-transform:uppercase;font-size:14px}
+.meta h2{font:400 40px/1.1 'Instrument Serif';margin:6px 0 10px}
+.meta .hint{color:var(--muted);font-size:15px}
+.script{font:400 30px/1.55 'Inter';background:#fff;border:1px solid var(--line);border-radius:14px;padding:26px 30px;max-width:1150px}
+.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+button{font:600 17px 'Inter';padding:12px 20px;border-radius:999px;border:1.5px solid var(--line);background:#fff;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button.rec{background:var(--rose);border-color:var(--rose);color:#fff}
+button.rec.live{animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.6}}
+.timer{font:600 26px 'Inter';font-variant-numeric:tabular-nums;min-width:90px}
+.note{color:var(--muted);font-size:14px;max-width:1150px}
+audio{height:40px}
+.err{color:#8f1d2c;font-weight:600}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Narration recorder</h1>
+  <div class="sub">One clip per slide. Clips are saved as slide01.webm … slide10.webm.</div>
+  <div id="list"></div>
+  <div class="total" id="total"></div>
+  <p class="note" style="margin-top:14px">Keys: <b>Space</b> record / stop · <b>P</b> play · <b>S</b> save · <b>← →</b> slide</p>
+</aside>
+<main>
+  <div class="top">
+    <img class="thumb" id="thumb" alt="">
+    <div class="meta">
+      <div class="k" id="kicker"></div>
+      <h2 id="heading"></h2>
+      <div class="hint" id="hint"></div>
+    </div>
+  </div>
+  <div class="script" id="script"></div>
+  <div class="controls">
+    <button class="rec" id="rec">● Record</button>
+    <span class="timer" id="timer">0.0 s</span>
+    <button id="play" disabled>▶ Play</button>
+    <button id="save" disabled>⬇ Save slideNN.webm</button>
+    <button id="saveAll">⬇ Save all recorded</button>
+    <audio id="audio" controls style="display:none"></audio>
+  </div>
+  <div class="note" id="msg">Use Chrome or Edge and allow the microphone when asked. Speak at a calm pace; silence at the start and end of a clip is trimmed automatically. Each file goes to your browser's download folder: move them into the <b>recordings/</b> folder next to this page, then run <code>python3 render.py --audio-dir recordings</code>.</div>
+</main>
+<script src="content.js"></script>
+<script>
+"use strict";
+// Must match slides.html: LEAD + speech + TAIL per slide, LAST_TAIL on the last one.
+const LEAD = 0.3, TAIL = 0.55, LAST_TAIL = 2.0, WPS = 2.5, LIMIT = 178;
+const spokenWords = text => text.split(/\s+/).filter(Boolean).reduce((n, tok) => {
+  const d = (tok.match(/\d/g) || []).length;
+  return n + (d ? Math.min(5, d + (/[.,]\d/.test(tok) ? 1 : 0)) : 1);
+}, 0);
+const titles = {title: 'Title', problem: 'Making a trained model forget', observation: 'What does Retrain do with the deleted images?',
+  matching: 'Percentile-matched confidence targets', calibration: "Correcting Original's over-confidence",
+  finetune: 'Fit the targets with a short fine-tune', evaluation: 'Goal: behave like Retrain',
+  results: 'How close do we get to Retrain?', caveat: 'What a small gap does not capture', conclusion: 'Takeaways'};
+const clips = NARRATION.map(() => null);   // {blob, url, dur}
+let cur = 0, rec = null, stream = null, t0 = 0, tick = null;
+const $ = id => document.getElementById(id);
+const name = i => `slide${String(i + 1).padStart(2, '0')}.webm`;
+const fmt = s => `${Math.floor(s / 60)}:${(s % 60).toFixed(0).padStart(2, '0')}`;
+
+function estimate() {
+  let t = 0, est = false;
+  NARRATION.forEach((n, i) => {
+    const sp = clips[i] ? clips[i].dur : (est = true, spokenWords(n.text) / WPS);
+    t += LEAD + sp + (i === NARRATION.length - 1 ? LAST_TAIL : TAIL);
+  });
+  const box = $('total');
+  box.className = 'total' + (t > LIMIT ? ' bad' : '');
+  box.innerHTML = `Estimated video length<b>${fmt(t)} / 3:00</b>` +
+    (est ? '<span style="font-size:13px">unrecorded slides use a 150 words/min estimate</span>' : '') +
+    (t > LIMIT ? '<div style="margin-top:6px">Too long: re-record a few slides a bit faster.</div>' : '');
+}
+function list() {
+  $('list').innerHTML = NARRATION.map((n, i) =>
+    `<div class="item ${i === cur ? 'on' : ''} ${clips[i] ? 'done' : ''}" data-i="${i}"><span class="n">${i + 1}</span><span>${titles[n.id] || n.id}</span><span class="d">${clips[i] ? clips[i].dur.toFixed(1) + 's' : ''}</span></div>`).join('');
+  document.querySelectorAll('.item').forEach(el => el.onclick = () => go(+el.dataset.i));
+  estimate();
+}
+function go(i) {
+  if (rec) return;
+  cur = Math.max(0, Math.min(NARRATION.length - 1, i));
+  const n = NARRATION[cur];
+  $('thumb').src = `preview/slide${String(cur + 1).padStart(2, '0')}.png`;
+  $('kicker').textContent = `Slide ${cur + 1} of ${NARRATION.length} · ${n.section}`;
+  $('heading').textContent = titles[n.id] || n.id;
+  $('hint').textContent = `About ${(spokenWords(n.text) / WPS).toFixed(0)} s at 150 words per minute.`;
+  $('script').textContent = n.text;
+  const c = clips[cur];
+  $('audio').style.display = c ? '' : 'none';
+  if (c) $('audio').src = c.url;
+  $('play').disabled = $('save').disabled = !c;
+  $('save').textContent = `⬇ Save ${name(cur)}`;
+  $('timer').textContent = c ? c.dur.toFixed(1) + ' s' : '0.0 s';
+  list();
+}
+async function start() {
+  try {
+    stream = stream || await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: true, autoGainControl: true}});
+  } catch (e) {
+    $('msg').innerHTML = `<span class="err">Microphone not available: ${e.message}.</span> Open this page in Chrome or Edge and allow the microphone.`;
+    return;
+  }
+  const type = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
+  const chunks = [];
+  rec = new MediaRecorder(stream, type ? {mimeType: type, audioBitsPerSecond: 160000} : {});
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = () => {
+    const dur = (performance.now() - t0) / 1000;
+    const blob = new Blob(chunks, {type: rec.mimeType || 'audio/webm'});
+    if (clips[cur]) URL.revokeObjectURL(clips[cur].url);
+    clips[cur] = {blob, url: URL.createObjectURL(blob), dur};
+    rec = null; clearInterval(tick);
+    $('rec').classList.remove('live'); $('rec').textContent = '● Re-record';
+    go(cur);
+  };
+  rec.start(); t0 = performance.now();
+  $('rec').classList.add('live'); $('rec').textContent = '■ Stop';
+  tick = setInterval(() => $('timer').textContent = ((performance.now() - t0) / 1000).toFixed(1) + ' s', 100);
+}
+function toggle() { if (rec) rec.stop(); else start(); }
+function save(i) {
+  const c = clips[i]; if (!c) return;
+  const a = document.createElement('a'); a.href = c.url; a.download = name(i);
+  document.body.appendChild(a); a.click(); a.remove();
+}
+$('rec').onclick = toggle;
+$('play').onclick = () => $('audio').play();
+$('save').onclick = () => save(cur);
+$('saveAll').onclick = async () => { for (let i = 0; i < clips.length; i++) if (clips[i]) { save(i); await new Promise(r => setTimeout(r, 400)); } };
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'BUTTON' && e.key === ' ') e.preventDefault();
+  if (e.key === ' ') { e.preventDefault(); toggle(); }
+  else if (e.key === 'ArrowRight') go(cur + 1);
+  else if (e.key === 'ArrowLeft') go(cur - 1);
+  else if (e.key === 'p' || e.key === 'P') $('audio').play();
+  else if (e.key === 's' || e.key === 'S') save(cur);
+});
+addEventListener('beforeunload', e => { if (clips.some(Boolean)) { e.preventDefault(); e.returnValue = ''; } });
+go(0);
+</script>
+</body>
+</html>
